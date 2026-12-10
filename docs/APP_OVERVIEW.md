@@ -36,6 +36,14 @@ Production: https://poshta-map.vercel.app
 - Перемикач теми у шапці ([src/components/ThemeToggle.tsx](src/components/ThemeToggle.tsx))
 - Print-сторінка обходу навмисно лишається світлою через `.print-area` + `@media print`
 
+### PWA (встановлення на телефон)
+- Застосунок можна встановити на домашній екран (Android Chrome: «Встановити застосунок»; iOS Safari: «Поділитися → На початковий екран»). Відкривається в `standalone`-режимі без адресного рядка.
+- Маніфест: [src/app/manifest.ts](src/app/manifest.ts) → `/manifest.webmanifest` (назва «Поштар», `theme_color` `#FFD200`).
+- Іконки: `public/icons/icon-192.png`, `icon-512.png` (також `maskable`), `apple-touch-icon.png`. Генеруються з однієї SVG: `npx tsx scripts/generate-pwa-icons.ts` ([scripts/generate-pwa-icons.ts](scripts/generate-pwa-icons.ts)).
+- Service worker: [public/sw.js](public/sw.js), реєструється лише в production через [src/components/ServiceWorkerRegister.tsx](src/components/ServiceWorkerRegister.tsx). Свідомо **не кешує HTML і дані** (персональні, мають бути свіжими): `/_next/static/*` і `/icons/*` — cache-first; навігація — завжди мережа, без мережі показується [public/offline.html](public/offline.html). Для інвалідації кешу — збільшити `VERSION` у `sw.js`.
+- `sw.js` віддається з `Cache-Control: no-cache` ([next.config.ts](next.config.ts)), щоб оновлення SW доходили одразу.
+- Офлайн-робота з даними (відмітки виплат без мережі) поки **не** реалізована.
+
 ---
 
 ## 2. Модель даних (Prisma → PostgreSQL)
@@ -164,7 +172,7 @@ Production: https://poshta-map.vercel.app
 - Публічні шляхи: `/login`
 - Перевіряє JWT з cookie `phs`
 - Невалідний / відсутній → `307 redirect` на `/login?next=<pathname>`
-- Matcher виключає `_next/static`, `_next/image`, `favicon.ico`, статичні зображення
+- Matcher виключає `_next/static`, `_next/image`, `favicon.ico`, статичні зображення, а також PWA-файли `manifest.webmanifest`, `sw.js`, `offline.html` (мають віддаватися без логіну)
 
 ### 3.3. Логін `/login`
 - [src/app/login/page.tsx](src/app/login/page.tsx) — якщо вже залогінений, редірект на `?next` або `/`

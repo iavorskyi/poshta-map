@@ -3,16 +3,27 @@ import { Suspense } from "react";
 import "./globals.css";
 import { ToastProvider } from "@/components/Toast";
 import { RouteProgress } from "@/components/RouteProgress";
+import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 
 export const metadata: Metadata = {
   title: "Поштар — облік пенсіонерів і виплат",
   description: "Сервіс для рутинних задач листоноші",
+  applicationName: "Поштар",
+  appleWebApp: {
+    capable: true,
+    title: "Поштар",
+    statusBarStyle: "default",
+  },
+  icons: {
+    apple: "/icons/apple-touch-icon.png",
+  },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: "#FFD200",
 };
 
 // Inline script to set theme class before paint to avoid FOUC.
@@ -35,6 +46,7 @@ export default function RootLayout({
           <RouteProgress />
         </Suspense>
         <ToastProvider>{children}</ToastProvider>
+        <ServiceWorkerRegister />
       </body>
     </html>
   );

@@ -44,6 +44,7 @@ export async function middleware(req: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.png$|.*\\.svg$).*)",
+    // PWA-файли (manifest, sw.js, offline.html) мають віддаватися без логіну.
+    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|sw.js|offline.html|.*\\.png$|.*\\.svg$).*)",
   ],
 };
