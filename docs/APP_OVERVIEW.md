@@ -46,6 +46,11 @@ Production: https://poshta-map.vercel.app
 - `id`, `name`
 - `phone?` — показується на друкованому слипі обходу
 - `username? @unique`, `passwordHash?` — для логіну
+- `email?` (індекс, без `@unique`, щоб `db push` у білді не вимагав `--accept-data-loss`; унікальність перевіряє `saveEmail` у postmen/actions) — пошта для входу одноразовим кодом, у нижньому регістрі; `null` — вхід через пошту вимкнено
+- `loginCodes[]` — одноразові коди входу (див. `LoginCode`)
+
+### LoginCode — одноразовий код входу через пошту
+- `postmanId` (cascade), `codeHash` (HMAC-SHA256 з `AUTH_SECRET`, сам код не зберігається), `expiresAt`, `usedAt?`, `attempts`, `createdAt`
 - `isAdmin: Boolean @default(false)`
 - Зв'язки: `rounds[]`, `addressRounds[]`, `pensioners[]`
 
@@ -163,12 +168,18 @@ Production: https://poshta-map.vercel.app
 
 ### 3.3. Логін `/login`
 - [src/app/login/page.tsx](src/app/login/page.tsx) — якщо вже залогінений, редірект на `?next` або `/`
-- [src/app/login/LoginForm.tsx](src/app/login/LoginForm.tsx) — `username` + `password`
-- [src/app/login/actions.ts](src/app/login/actions.ts) — `login(formData)`: знаходить за username, звіряє bcrypt-хеш, ставить cookie
+- [src/app/login/LoginForm.tsx](src/app/login/LoginForm.tsx) — дві вкладки: **Пароль** (`username` + `password`) і **Код на пошту** (пошта → 6-значний код)
+- [src/app/login/actions.ts](src/app/login/actions.ts):
+  - `login(formData)`: знаходить за username, звіряє bcrypt-хеш, ставить cookie
+  - `requestEmailCode(formData)`: тільки для існуючого листоноші з такою `email` (акаунт не створюється). Генерує 6-значний код, дійсний **10 хв**, попередні невикористані коди гасить, шле лист через [src/lib/email.ts](src/lib/email.ts). Ліміти: не частіше 1 коду на хвилину і не більше 5 на годину на акаунт. Відповідь однакова, чи є така пошта, чи ні
+  - `verifyEmailCode(formData)`: перевіряє останній живий код (timing-safe), максимум **5** невдалих спроб — далі код згорає; код одноразовий (атомарний `usedAt`), після успіху — та сама сесія, що й при вході паролем
+- Логіка кодів: [src/lib/loginCode.ts](src/lib/loginCode.ts)
+- Відправка листів: [src/lib/email.ts](src/lib/email.ts) — HTTP API Resend; env `RESEND_API_KEY`, `EMAIL_FROM`. Без них вкладка показує «Вхід через пошту ще не налаштований»
 
 ### 3.4. Профіль `/profile`
 - [src/app/(authed)/profile/page.tsx](src/app/(authed)/profile/page.tsx) — показує ФІО, username, роль (Адмін/Листоноша)
-- [src/app/(authed)/profile/ProfileClient.tsx](src/app/(authed)/profile/ProfileClient.tsx) — форма зміни пароля
+- [src/app/(authed)/profile/ProfileClient.tsx](src/app/(authed)/profile/ProfileClient.tsx) — форма пошти для входу (`setOwnEmail`) і форма зміни пароля
+- Адмін на `/postmen` задає пошту будь-якому листоноші кнопкою «Пошта» (`setPostmanEmail`); «Скинути доступ» тепер очищає і пошту
 
 ### 3.5. RBAC ([src/lib/permissions.ts](src/lib/permissions.ts))
 - `canEditPensioner(me, p)` — адмін | свій пенсіонер (`postmanId === me.id`) | без листоноші

@@ -7,6 +7,7 @@ import {
   deletePostman,
   setPostmanAdmin,
   setPostmanCredentials,
+  setPostmanEmail,
   updatePostmanName,
   updatePostmanPhone,
 } from "./actions";
@@ -18,6 +19,7 @@ type Postman = {
   name: string;
   phone: string | null;
   username: string | null;
+  email: string | null;
   isAdmin: boolean;
   hasPassword: boolean;
   roundsCount: number;
@@ -80,6 +82,19 @@ export function PostmenClient({
     });
   };
 
+  const handleEditEmail = (id: number, currentEmail: string | null) => {
+    const next = prompt(
+      "Пошта для входу кодом (порожньо — вимкнути вхід через пошту)",
+      currentEmail ?? ""
+    );
+    if (next == null) return;
+    startTransition(async () => {
+      const res = await setPostmanEmail(id, next);
+      if (res?.error) showToast(res.error, "error");
+      else showToast("Збережено", "success");
+    });
+  };
+
   const handleToggleAdmin = (p: Postman) => {
     if (p.id === selfId && p.isAdmin) {
       showToast("Не можна забрати в себе адмінські права", "error");
@@ -102,7 +117,7 @@ export function PostmenClient({
   };
 
   const handleClearCreds = (p: Postman) => {
-    if (!confirm(`Скинути логін і пароль "${p.name}"? Він не зможе увійти.`))
+    if (!confirm(`Скинути логін, пароль і пошту "${p.name}"? Він не зможе увійти.`))
       return;
     startTransition(async () => {
       const res = await clearPostmanCredentials(p.id);
@@ -176,6 +191,9 @@ export function PostmenClient({
                   ) : (
                     <span className="text-fg-subtle text-xs">— немає —</span>
                   )}
+                  {p.email && (
+                    <div className="text-xs text-fg-muted">{p.email}</div>
+                  )}
                 </td>
                 <td className="px-3 py-2">
                   {p.isAdmin ? (
@@ -201,6 +219,12 @@ export function PostmenClient({
                     Телефон
                   </button>
                   <button
+                    onClick={() => handleEditEmail(p.id, p.email)}
+                    className="link text-xs"
+                  >
+                    Пошта
+                  </button>
+                  <button
                     onClick={() =>
                       setCredsFor(credsFor === p.id ? null : p.id)
                     }
@@ -208,7 +232,7 @@ export function PostmenClient({
                   >
                     {p.hasPassword ? "Змінити пароль" : "Задати пароль"}
                   </button>
-                  {p.hasPassword && (
+                  {(p.hasPassword || p.email) && (
                     <button
                       onClick={() => handleClearCreds(p)}
                       className="link text-xs"

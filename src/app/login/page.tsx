@@ -27,7 +27,7 @@ export default async function LoginPage({
         <div>
           <h1 className="text-xl font-semibold">Вхід</h1>
           <p className="text-sm text-fg-muted mt-1">
-            Введіть логін і пароль для доступу.
+            Увійдіть паролем або одноразовим кодом з пошти.
           </p>
         </div>
         <LoginForm next={next} />
