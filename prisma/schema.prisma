@@ -14,10 +14,16 @@ model Postman {
   phone         String?
   username      String?        @unique
   passwordHash  String?
+  // Без @unique: додавання unique-обмеження змушує `prisma db push` у білді
+  // вимагати --accept-data-loss. Унікальність перевіряється в коді.
+  email         String?
   isAdmin       Boolean        @default(false)
+  loginCodes    LoginCode[]
   rounds        Round[]
   addressRounds AddressRound[]
   pensioners    Pensioner[]
+
+  @@index([email])
 }
 
 enum DeliveryPreference {
@@ -234,6 +240,20 @@ model OrganizationContact {
 
 // Глобальні налаштування застосунку (key-value). Наразі зберігає дефолтний
 // шаблон повідомлення для нових організацій (ключ "orgMessageTemplateDefault").
+// Одноразові коди для входу через пошту. Зберігається лише HMAC-хеш коду.
+model LoginCode {
+  id        Int       @id @default(autoincrement())
+  postmanId Int
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+  postman   Postman   @relation(fields: [postmanId], references: [id], onDelete: Cascade)
+
+  @@index([postmanId, createdAt])
+}
+
 model AppSetting {
   key       String   @id
   value     String

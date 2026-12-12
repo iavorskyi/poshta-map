@@ -4,6 +4,7 @@ import { revalidatePath, updateTag } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, requireAdmin, requireUser, verifyPassword } from "@/lib/auth";
 import { CACHE_TAGS } from "@/lib/queries";
+import { isValidEmail, normalizeEmail } from "@/lib/loginCode";
 
 export async function createPostman(formData: FormData) {
   await requireAdmin();
@@ -92,7 +93,7 @@ export async function clearPostmanCredentials(id: number) {
   try {
     await prisma.postman.update({
       where: { id },
-      data: { username: null, passwordHash: null },
+      data: { username: null, passwordHash: null, email: null },
     });
   } catch (e) {
     return {
@@ -141,4 +142,40 @@ export async function changeOwnPassword(
   const passwordHash = await hashPassword(newPassword);
   await prisma.postman.update({ where: { id: me.id }, data: { passwordHash } });
   return { ok: true };
+}
+
+async function saveEmail(id: number, raw: string) {
+  const email = normalizeEmail(raw);
+  if (email && !isValidEmail(email)) {
+    return { error: "Невірний формат пошти" };
+  }
+  if (email) {
+    const existing = await prisma.postman.findFirst({
+      where: { email },
+      select: { id: true },
+    });
+    if (existing && existing.id !== id) {
+      return { error: "Ця пошта вже прив'язана до іншого листоноші" };
+    }
+  }
+  await prisma.postman.update({
+    where: { id },
+    data: { email: email || null },
+  });
+  return { ok: true };
+}
+
+// Пошта для входу одноразовим кодом (порожньо — вимкнути вхід через пошту).
+export async function setPostmanEmail(id: number, email: string) {
+  await requireAdmin();
+  const res = await saveEmail(id, email);
+  revalidatePath("/postmen");
+  return res;
+}
+
+export async function setOwnEmail(email: string) {
+  const me = await requireUser();
+  const res = await saveEmail(me.id, email);
+  revalidatePath("/profile");
+  return res;
 }
