@@ -1,9 +1,29 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { formatDate, formatUAH } from "@/lib/format";
 import { PrintActions } from "./PrintActions";
 
 export const dynamic = "force-dynamic";
+
+// Браузер бере document.title як назву файлу при «Зберегти як PDF»,
+// тому title = бігунки_dd.mm (дата обходу).
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}): Promise<Metadata> {
+  const { id: idStr } = await params;
+  const id = Number(idStr);
+  if (!Number.isFinite(id)) return {};
+  const round = await prisma.round.findUnique({
+    where: { id },
+    select: { date: true },
+  });
+  if (!round) return {};
+  // formatDate → "dd.mm.yyyy"; беремо "dd.mm", щоб збігалося з датою на сторінці
+  return { title: `бігунки_${formatDate(round.date).slice(0, 5)}` };
+}
 
 export default async function RoundPrintPage({
   params,
