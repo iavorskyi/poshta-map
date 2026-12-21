@@ -269,13 +269,9 @@ export async function previewCurrentPaymentsImport(
     where: { paymentId, date: { gte: monthStart, lt: monthEnd } },
     select: { pensionerId: true, date: true, amount: true },
   });
-  // Ключ pensionerId|день -> сума. Дублем вважаємо лише повний збіг
-  // (та сама сума), щоб не ховати рядки з виправленою сумою за тим самим
-  // пенсіонером/днем.
-  const existingAmountByKey = new Map<string, number>();
-  for (const e of existing) {
-    existingAmountByKey.set(`${e.pensionerId}|${e.date.getDate()}`, e.amount);
-  }
+  const existingKeys = new Set(
+    existing.map((e) => cpDupKey(e.pensionerId, e.date.getDate(), e.amount))
+  );
 
   const rows: CpPreviewRow[] = [];
   for (const r of parsed.rows) {
@@ -370,11 +366,9 @@ export async function previewCurrentPaymentsImport(
     else if (matchResult.kind === "fuzzy" || matchResult.kind === "ambiguous") {
       dupCandidatePid = matchResult.candidates[0]?.id ?? null;
     }
-    const existingAmount =
-      dupCandidatePid != null
-        ? existingAmountByKey.get(`${dupCandidatePid}|${r.day}`)
-        : undefined;
-    const dupInMonth = existingAmount !== undefined && existingAmount === r.amount;
+    const dupInMonth =
+      dupCandidatePid != null &&
+      existingKeys.has(cpDupKey(dupCandidatePid, r.day, r.amount));
 
     rows.push({
       rowNumber: r.rowNumber,
@@ -433,12 +427,30 @@ export type CpDecision =
   | { rowNumber: number; action: "create_new" }
   | { rowNumber: number; action: "skip" };
 
+// Ключ дубля в межах одного типу виплати й місяця. Сума входить у ключ: інша
+// сума за той самий день — окрема виплата, а не дубль. Таких виплат за день
+// може бути кілька, тому порівнюємо з усіма, а не з однією.
+function cpDupKey(pensionerId: number, day: number, amount: number): string {
+  return `${pensionerId}|${day}|${amount}`;
+}
+
 export type CpApplyInput = {
   paymentId: number;
   year: number;
   month: number;
   rows: CpRowPayload[];
   decisions: CpDecision[];
+};
+
+// Дані рядка, пропущеного саме як дубль. Їх достатньо, щоб потім додати цю
+// виплату примусово (`forceAddDuplicateCurrentPayments`): пенсіонера вже
+// визначено, повторний резолв адреси/ФІО не потрібен.
+export type CpDuplicateRow = {
+  rowNumber: number;
+  pensionerId: number;
+  day: number;
+  amount: number;
+  isPaid: boolean;
 };
 
 export type CpApplyResult = {
@@ -450,7 +462,9 @@ export type CpApplyResult = {
     house: string;
   }[];
   errors: { rowNumber: number; message: string }[];
-  warnings: { rowNumber: number; message: string }[];
+  // `duplicate` є лише в рядків, пропущених як дубль; для інших причин
+  // пропуску (напр. «Пропущено вручну») його немає.
+  warnings: { rowNumber: number; message: string; duplicate?: CpDuplicateRow }[];
 };
 
 export async function applyCurrentPaymentsImport(
@@ -508,13 +522,9 @@ export async function applyCurrentPaymentsImport(
     where: { paymentId, date: { gte: monthStart, lt: monthEnd } },
     select: { pensionerId: true, date: true, amount: true },
   });
-  // Ключ pensionerId|день -> сума. Дублем вважаємо лише повний збіг
-  // (та сама сума) — якщо сума відрізняється, це, ймовірно, виправлена
-  // виплата, і її треба додати, а не пропустити.
-  const existingAmountByKey = new Map<string, number>();
-  for (const e of existing) {
-    existingAmountByKey.set(`${e.pensionerId}|${e.date.getDate()}`, e.amount);
-  }
+  const existingKeys = new Set(
+    existing.map((e) => cpDupKey(e.pensionerId, e.date.getDate(), e.amount))
+  );
 
   const touched = new Set<number>();
 
@@ -606,12 +616,18 @@ export async function applyCurrentPaymentsImport(
       }
     }
 
-    const dupKey = `${pensionerId}|${r.day}`;
-    const existingAmount = existingAmountByKey.get(dupKey);
-    if (existingAmount !== undefined && existingAmount === r.amount) {
+    const dupKey = cpDupKey(pensionerId, r.day, r.amount);
+    if (existingKeys.has(dupKey)) {
       result.warnings.push({
         rowNumber: r.rowNumber,
         message: `Пропущено (вже існує): ${r.fullName}, ${r.day}.${String(month).padStart(2, "0")}.${year}`,
+        duplicate: {
+          rowNumber: r.rowNumber,
+          pensionerId,
+          day: r.day,
+          amount: r.amount,
+          isPaid: r.isPaid,
+        },
       });
       continue;
     }
@@ -626,7 +642,7 @@ export async function applyCurrentPaymentsImport(
           isPaid: r.isPaid,
         },
       });
-      existingAmountByKey.set(dupKey, r.amount);
+      existingKeys.add(dupKey);
       touched.add(pensionerId);
       result.created++;
     } catch (e) {
@@ -640,6 +656,100 @@ export async function applyCurrentPaymentsImport(
   if (result.created > 0 || result.createdPensioners.length > 0) {
     revalidatePath("/current-payments");
     if (result.createdPensioners.length > 0) revalidatePath("/pensioners");
+    for (const pid of touched) revalidatePath(`/pensioners/${pid}`);
+  }
+
+  return result;
+}
+
+export type CpForceAddInput = {
+  paymentId: number;
+  year: number;
+  month: number;
+  rows: CpDuplicateRow[];
+};
+
+export type CpForceAddResult = {
+  addedRowNumbers: number[];
+  errors: { rowNumber: number; message: string }[];
+};
+
+// Примусове додавання рядків, які імпорт пропустив як дублі. Дубль-перевірку
+// свідомо не робимо: користувач натиснув «Все одно додати», знаючи, що така
+// виплата вже є. Від повторного додавання того самого рядка захищає UI.
+export async function forceAddDuplicateCurrentPayments(
+  input: CpForceAddInput
+): Promise<CpForceAddResult> {
+  await requireAdmin();
+
+  const result: CpForceAddResult = { addedRowNumbers: [], errors: [] };
+  const { paymentId, year, month, rows } = input;
+  const failAll = (message: string): CpForceAddResult => ({
+    addedRowNumbers: [],
+    errors: rows.map((r) => ({ rowNumber: r.rowNumber, message })),
+  });
+
+  if (
+    !Number.isInteger(year) ||
+    year < 2000 ||
+    year > 2100 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12
+  ) {
+    return failAll("Некоректний місяць/рік");
+  }
+  const daysInMonth = new Date(year, month, 0).getDate();
+
+  if (!Number.isInteger(paymentId) || paymentId <= 0) {
+    return failAll("Невірний paymentId");
+  }
+  const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
+  if (!payment) return failAll("Тип виплати не знайдено");
+
+  const pensioners = await prisma.pensioner.findMany({
+    where: { id: { in: rows.map((r) => r.pensionerId) } },
+    select: { id: true },
+  });
+  const pensionerIds = new Set(pensioners.map((p) => p.id));
+
+  const touched = new Set<number>();
+  for (const r of rows) {
+    const fail = (message: string) =>
+      result.errors.push({ rowNumber: r.rowNumber, message });
+
+    if (!Number.isInteger(r.day) || r.day < 1 || r.day > daysInMonth) {
+      fail(`День ${r.day} не існує в ${month}/${year} (днів: ${daysInMonth})`);
+      continue;
+    }
+    if (!Number.isFinite(r.amount) || r.amount < 0) {
+      fail("Сума має бути невід'ємною");
+      continue;
+    }
+    if (!pensionerIds.has(r.pensionerId)) {
+      fail("Пенсіонера не знайдено");
+      continue;
+    }
+
+    try {
+      await prisma.currentPayment.create({
+        data: {
+          pensionerId: r.pensionerId,
+          paymentId,
+          date: new Date(year, month - 1, r.day),
+          amount: r.amount,
+          isPaid: r.isPaid,
+        },
+      });
+      touched.add(r.pensionerId);
+      result.addedRowNumbers.push(r.rowNumber);
+    } catch (e) {
+      fail(`БД: ${e instanceof Error ? e.message : "невідома помилка"}`);
+    }
+  }
+
+  if (touched.size > 0) {
+    revalidatePath("/current-payments");
     for (const pid of touched) revalidatePath(`/pensioners/${pid}`);
   }
 

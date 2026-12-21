@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import {
   applyCurrentPaymentsImport,
+  forceAddDuplicateCurrentPayments,
   type CpApplyResult,
   type CpDecision,
+  type CpDuplicateRow,
   type CpNameSuggestion,
   type CpPreview,
   type CpPreviewRow,
@@ -85,7 +87,15 @@ export function CurrentPaymentsPreview({
   const [result, setResult] = useState<CpApplyResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  useGlobalPending(isPending);
+  // Дублі, які користувач усе одно додав після імпорту (номери рядків файлу).
+  const [forceAdded, setForceAdded] = useState<ReadonlySet<number>>(new Set());
+  const [forceErrors, setForceErrors] = useState<Record<number, string>>({});
+  const [forceError, setForceError] = useState<string | null>(null);
+  const [isForcePending, startForceTransition] = useTransition();
+  // `disabled` спрацьовує лише після ререндеру; ref відсікає подвійний клік,
+  // щоб не створити зайву виплату.
+  const forceBusy = useRef(false);
+  useGlobalPending(isPending || isForcePending);
 
   const counts = useMemo(() => {
     let exact = 0;
@@ -163,6 +173,39 @@ export function CurrentPaymentsPreview({
     });
   };
 
+  const pendingDuplicates = (result?.warnings ?? []).flatMap((w) =>
+    w.duplicate && !forceAdded.has(w.rowNumber) ? [w.duplicate] : []
+  );
+  const skippedCount = (result?.warnings.length ?? 0) - forceAdded.size;
+
+  const forceAdd = (rows: CpDuplicateRow[]) => {
+    if (forceBusy.current || rows.length === 0) return;
+    forceBusy.current = true;
+    setForceError(null);
+    setForceErrors({});
+    startForceTransition(async () => {
+      try {
+        const res = await forceAddDuplicateCurrentPayments({
+          paymentId: preview.paymentId,
+          year: preview.year,
+          month: preview.month,
+          rows,
+        });
+        setForceAdded((prev) => new Set([...prev, ...res.addedRowNumbers]));
+        setForceErrors(
+          Object.fromEntries(res.errors.map((e) => [e.rowNumber, e.message]))
+        );
+      } catch {
+        // Відповіді немає — частина виплат могла встигнути записатись.
+        setForceError(
+          "Не вдалось отримати відповідь сервера. Перш ніж повторити, перевірте в таблиці, чи виплата не додалась."
+        );
+      } finally {
+        forceBusy.current = false;
+      }
+    });
+  };
+
   return (
     <div className="space-y-3">
       <div className="rounded border border-border bg-elevated px-3 py-2 text-sm">
@@ -224,7 +267,7 @@ export function CurrentPaymentsPreview({
       {result && (
         <div className="space-y-2">
           <div className="rounded border border-border bg-elevated px-3 py-2 text-sm">
-            Створено: <strong>{result.created}</strong>
+            Створено: <strong>{result.created + forceAdded.size}</strong>
             {result.createdPensioners.length > 0 && (
               <>
                 {" "}· Додано пенсіонерів:{" "}
@@ -233,10 +276,10 @@ export function CurrentPaymentsPreview({
                 </strong>
               </>
             )}
-            {result.warnings.length > 0 && (
+            {skippedCount > 0 && (
               <>
                 {" "}· Пропущено:{" "}
-                <strong className="text-warning">{result.warnings.length}</strong>
+                <strong className="text-warning">{skippedCount}</strong>
               </>
             )}
             {result.errors.length > 0 && (
@@ -270,12 +313,54 @@ export function CurrentPaymentsPreview({
               <summary className="cursor-pointer px-3 py-2 text-sm text-warning">
                 Попередження ({result.warnings.length})
               </summary>
+              {pendingDuplicates.length > 1 && (
+                <div className="px-3 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => forceAdd(pendingDuplicates)}
+                    disabled={isForcePending}
+                    className="btn-secondary px-2 py-1 text-xs"
+                  >
+                    {isForcePending
+                      ? "Додавання…"
+                      : `Додати всі дублі (${pendingDuplicates.length})`}
+                  </button>
+                </div>
+              )}
+              {forceError && (
+                <div className="px-3 pb-2 text-xs text-danger">{forceError}</div>
+              )}
               <ul className="px-3 pb-3 text-xs text-warning space-y-1 max-h-60 overflow-y-auto">
-                {result.warnings.map((w, i) => (
-                  <li key={i}>
-                    Рядок {w.rowNumber}: {w.message}
-                  </li>
-                ))}
+                {result.warnings.map((w, i) => {
+                  const { duplicate } = w;
+                  return (
+                    <li key={i} className="flex items-center justify-between gap-2">
+                      <span>
+                        Рядок {w.rowNumber}: {w.message}
+                        {forceErrors[w.rowNumber] && (
+                          <span className="block text-danger">
+                            {forceErrors[w.rowNumber]}
+                          </span>
+                        )}
+                      </span>
+                      {duplicate &&
+                        (forceAdded.has(w.rowNumber) ? (
+                          <span className="shrink-0 px-2 py-1 text-success">
+                            ✓ Додано
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => forceAdd([duplicate])}
+                            disabled={isForcePending}
+                            className="btn-secondary shrink-0 px-2 py-1 text-xs"
+                          >
+                            Все одно додати
+                          </button>
+                        ))}
+                    </li>
+                  );
+                })}
               </ul>
             </details>
           )}
